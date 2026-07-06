@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Query Plan Visualizer</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.8.5/d3.min.js"></script>
+    <style>
+        body { font-family: monospace; background: #000000; color: #d4d4d4; padding: 20px; margin: 0; }
+        h1 { color: #569cd6; }
+        .phase { margin-bottom: 60px; }
+        .phase h2 { color: #4ec9b0; border-bottom: 1px solid #444; padding-bottom: 5px; }
+        .split { display: flex; gap: 20px; }
+        .split-box { flex: 1; }
+        .split-box h3 { color: #ce9178; margin-bottom: 8px; }
+        .plan-box { background: #252526; padding: 20px; border-radius: 8px; white-space: pre; font-size: 13px; overflow-x: auto; }
+        .tree-box { background: #252526; border-radius: 8px; overflow: hidden; }
+        .link { fill: none; stroke: #555; stroke-width: 1.5px; }
+        .legend { margin-top: 10px; font-size: 12px; }
+        .legend span { margin-right: 15px; }
+        .dot-red { color: #e06c75; }
+        .dot-blue { color: #569cd6; }
+    </style>
+</head>
+<body>
+    <h1>NebulaStream Query Plan Visualizer</h1>
+    <div class="legend">
+        <span class="dot-blue">● Operator stays in next phase</span>
+        <span class="dot-red">● Operator removed in next phase</span>
+    </div>
+    <br>
+    <div id="plans">Loading...</div>
+
+    <script>
+        function parseOperators(structured) {
+            const operators = {};
+            for (const opStr of structured.reflectedOperators) {
+                const op = JSON.parse(opStr);
+                operators[op.operatorId] = op;
+            }
+            const rootId = parseInt(structured.rootOperatorIds[0]);
+
+            function buildTree(id) {
+                const op = operators[id];
+                if (!op) return null;
+                return {
+                    name: op.type,
+                    id: op.operatorId,
+                    children: op.childrenIds.map(buildTree).filter(Boolean)
+                };
+            }
+            return buildTree(rootId);
+        }
+
+        function getNodeTypes(structured) {
+            return new Set(structured.reflectedOperators.map(opStr => JSON.parse(opStr).type));
+        }
+
+        function drawTree(containerId, treeData, removedTypes = new Set()) {
+            const width = 500;
+            const height = 300;
+            const margin = { top: 40, right: 20, bottom: 20, left: 20 };
+
+            const svg = d3.select(`#${containerId}`)
+                .append('svg')
+                .attr('width', width)
+                .attr('height', height);
+
+            const g = svg.append('g')
+                .attr('transform', `translate(${margin.left},${margin.top})`);
+
+            const root = d3.hierarchy(treeData);
+            const treeLayout = d3.tree()
+                .size([width - margin.left - margin.right, height - margin.top - margin.bottom]);
+
+            treeLayout(root);
+
+            g.selectAll('.link')
+                .data(root.links())
+                .enter()
+                .append('path')
+                .attr('class', 'link')
+                .attr('d', d3.linkVertical()
+                    .x(d => d.x)
+                    .y(d => d.y));
+
+            const node = g.selectAll('.node')
+                .data(root.descendants())
+                .enter()
+                .append('g')
+                .attr('class', 'node')
+                .attr('transform', d => `translate(${d.x},${d.y})`);
+
+            node.append('circle')
+                .attr('r', 8)
+                .style('fill', d => removedTypes.has(d.data.name) ? '#e06c75' : '#569cd6')
+                .style('stroke', d => removedTypes.has(d.data.name) ? '#e06c75' : '#4ec9b0')
+                .style('stroke-width', '2px');
+
+            node.append('text')
+                .attr('dy', -12)
+                .attr('text-anchor', 'middle')
+                .style('fill', d => removedTypes.has(d.data.name) ? '#e06c75' : '#d4d4d4')
+                .text(d => d.data.name);
+        }
+
+            fetch('/api/plans')
+                .then(res => res.json())
+                .then(phases => {
+                    const container = document.getElementById('plans');
+                    container.innerHTML = '';
+                    let i = 0;
+                    for (let p = 0; p < phases.length; p++) {
+                        const { phase, ascii, structured } = phases[p];
+                        const treeId = `tree-${i++}`;
+                        const div = document.createElement('div');
+                        div.className = 'phase';
+                        div.innerHTML = `
+                            <h2>${phase}</h2><span id="runtime-${phase}"></span>
+                            <div class="split">
+                                <div class="split-box">
+                                    <h3>ASCII Plan</h3>
+                                    <div class="plan-box">${ascii}</div>
+                                </div>
+                                <div class="split-box">
+                                    <h3>D3 Tree</h3>
+                                    <div class="tree-box" id="${treeId}"></div>
+                                </div>
+                            </div>`;
+                        container.appendChild(div);
+
+                        const treeData = parseOperators(structured);
+                        const currentTypes = getNodeTypes(structured);
+                        const nextPhase = phases[p + 1];
+                        let removedTypes = new Set();
+                        if (nextPhase) {
+                            const nextTypes = getNodeTypes(nextPhase.structured);
+                            removedTypes = new Set([...currentTypes].filter(t => !nextTypes.has(t)));
+                        }
+                        drawTree(treeId, treeData, removedTypes);
+                    }
+                });
+              fetch('/api/runtimes')
+                   .then(res => res.json())
+                  .then(runtimes => {
+                      for (const [phase, time] of Object.entries(runtimes)) {
+                          const phaseName = phase.replace('_us', '');
+                          const el = document.getElementById(`runtime-${phaseName}`);
+                          if (el) el.textContent = `${time} µs`;
+                      }
+                  });
+    </script>
+</body>
+</html>

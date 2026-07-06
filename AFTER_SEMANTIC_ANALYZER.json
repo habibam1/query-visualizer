@@ -1,0 +1,3 @@
+{
+"AFTER_SEMANTIC_ANALYZER": "                                                            \n                    SINK(SINKCONSTANT1)                     \n                              │                             \nPROJECTION(fields: [STREAM$I8 + 42 as I8, STREAM$I16 + 42...\n                              │                             \n                         UnionWith                          \n                              │                             \n                       SOURCE(STREAM)                       \n"
+}

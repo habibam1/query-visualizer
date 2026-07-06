@@ -1,0 +1,3 @@
+{
+"ORIGINAL_PLAN": "                                                            \n                    SINK(SINKCONSTANT1)                     \n                              │                             \nPROJECTION(fields: [I8 + 42 as I8, I16 + 42 as I16, I32 +...\n                              │                             \n                       SOURCE(STREAM)                       \n"
+}
