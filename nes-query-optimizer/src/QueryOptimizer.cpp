@@ -21,62 +21,82 @@
 #include <string>
 #include <rfl/json/write.hpp>
 #include <chrono>
+#include <PlanWriter.hpp>
+#include <SerializableQueryPlan.pb.h>
 
 namespace NES
 {
 
-static void writePlan(const LogicalPlan& plan, const std::string& phase){
-    std::string asciiFile = phase + "_ASCII.json";
-    std::ofstream os(asciiFile);
-    if(!os.is_open()){
-        std::cerr << "Error: Could not open file: " << asciiFile << "\n";
-    } else {
-        os << "{\n" << "\"" << phase << "\": " << rfl::json::write(explain(plan, ExplainVerbosity::Short)) << "\n" << "}";
-        os.close();
-    }
-
-    std::string structuredFile = phase + "_STRUCTURED.json";
-    std::ofstream os2(structuredFile);
-    if(!os2.is_open()){
-        std::cerr << "Error: Could not open file: " << structuredFile << "\n";
-    } else {
-        auto serialized = QueryPlanSerializationUtil::serializeQueryPlan(plan);
-        std::string json;
-        auto status = google::protobuf::util::MessageToJsonString(serialized, &json);
-        os2 << json;
-        os2.close();
-    }
-}
-
 DistributedLogicalPlan QueryOptimizer::optimize(LogicalPlan plan) const
 {
-    std::ofstream runtimeFile("runtimes.json");
-    runtimeFile << "{\n";
-
     auto t1 = std::chrono::high_resolution_clock::now();
     plan = semanticAnalyzer.analyse(plan);
     auto t2 = std::chrono::high_resolution_clock::now();
     writePlan(plan, "AFTER_SEMANTIC_ANALYZER");
     auto semanticMs = std::chrono::duration_cast<std::chrono::microseconds>(t2 - t1).count();
-    runtimeFile << "\"AFTER_SEMANTIC_ANALYZER_us\": " << semanticMs << ",\n";
+
     auto t3 = std::chrono::high_resolution_clock::now();
     plan = ruleBasedOptimization.optimize(plan);
     auto t4 = std::chrono::high_resolution_clock::now();
     writePlan(plan, "AFTER_RULE_BASED_OPTIMIZER");
     auto ruleMs = std::chrono::duration_cast<std::chrono::microseconds>(t4 - t3).count();
 
-    runtimeFile << "\"AFTER_RULE_BASED_OPTIMIZER_us\": " << ruleMs << ",\n";
-
     auto t5 = std::chrono::high_resolution_clock::now();
     auto distributedPlan = operatorPlacement.place(plan);
     auto t6 = std::chrono::high_resolution_clock::now();
     writePlan(distributedPlan.getGlobalPlan(), "AFTER_OPERATOR_PLACEMENT");
     auto placementMs = std::chrono::duration_cast<std::chrono::microseconds>(t6 - t5).count();
-    runtimeFile << "\"AFTER_OPERATOR_PLACEMENT_us\": " << placementMs << "\n";
 
+    std::ofstream runtimeFile("runtimes.json");
+    runtimeFile << "{\n";
+    runtimeFile << "\"AFTER_SEMANTIC_ANALYZER_us\": " << semanticMs << ",\n";
+    runtimeFile << "\"AFTER_RULE_BASED_OPTIMIZER_us\": " << ruleMs << ",\n";
+    runtimeFile << "\"AFTER_OPERATOR_PLACEMENT_us\": " << placementMs << "\n";
     runtimeFile << "}\n";
     runtimeFile.close();
 
+    std::ofstream historyFile("runtimes_history.json", std::ios::app);
+    historyFile << "{\"AFTER_SEMANTIC_ANALYZER_us\":" << semanticMs
+                << ",\"AFTER_RULE_BASED_OPTIMIZER_us\":" << ruleMs
+                << ",\"AFTER_OPERATOR_PLACEMENT_us\":" << placementMs << "}\n";
+    historyFile.close();
+
+    auto reinjectedPlan = optimizeFrom("/home/habibamaher/projects/nebulastream/AFTER_SEMANTIC_ANALYZER_STRUCTURED.json", "AFTER_SEMANTIC_ANALYZER");
+
     return distributedPlan;
 }
+
+DistributedLogicalPlan QueryOptimizer::optimizeFrom(const std::string& jsonFilePath, const std::string& startPhase) const
+{
+    std::ifstream file(jsonFilePath);
+    if (!file.is_open()) {
+        throw std::runtime_error("Cannot open file: " + jsonFilePath);
+    }
+    std::string jsonStr((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+
+    SerializableQueryPlan serializedPlan;
+    auto status = google::protobuf::util::JsonStringToMessage(jsonStr, &serializedPlan);
+    if (!status.ok()) {
+        throw std::runtime_error("Failed to parse JSON: " + status.ToString());
+    }
+
+    // Deserialize to LogicalPlan
+    LogicalPlan plan = QueryPlanSerializationUtil::deserializeQueryPlan(serializedPlan);
+
+    std::cout << "=== REINJECTING FROM: " << startPhase << " ===\n";
+    std::cout << explain(plan, ExplainVerbosity::Short) << "\n";
+
+    // Run only the phases after the start phase
+    if (startPhase == "AFTER_SEMANTIC_ANALYZER" || startPhase == "BEFORE_RULES") {
+        plan = ruleBasedOptimization.optimize(plan);
+        writePlan(plan, "REINJECTED_AFTER_RULE_BASED_OPTIMIZER");
+    }
+
+    auto distributedPlan = operatorPlacement.place(plan);
+    writePlan(distributedPlan.getGlobalPlan(), "REINJECTED_AFTER_OPERATOR_PLACEMENT");
+
+    return distributedPlan;
+}
+
+
 }

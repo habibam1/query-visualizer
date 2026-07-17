@@ -47,6 +47,7 @@ public:
         , operatorPlacement(defaultQueryOptimization, sourceCatalog, sinkCatalog, workerCatalog) { };
 
     [[nodiscard]] DistributedLogicalPlan optimize(LogicalPlan plan) const;
+    [[nodiscard]] DistributedLogicalPlan optimizeFrom(const std::string& jsonFilePath, const std::string& startPhase) const;
 
 private:
     SemanticAnalyzer semanticAnalyzer;

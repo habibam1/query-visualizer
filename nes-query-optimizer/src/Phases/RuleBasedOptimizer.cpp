@@ -23,6 +23,8 @@
 #include <Rules/Static/RedundantProjectionRemovalRule.hpp>
 #include <Rules/Static/RedundantUnionRemovalRule.hpp>
 #include <QueryOptimizerConfiguration.hpp>
+#include <PlanWriter.hpp>
+
 
 namespace NES
 {
@@ -41,9 +43,12 @@ RuleBasedOptimizer::RuleBasedOptimizer(QueryOptimizerConfiguration defaultQueryO
 
 LogicalPlan RuleBasedOptimizer::optimize(LogicalPlan plan) const
 {
+    writePlan(plan, "BEFORE_RULES");
+    int ruleNum = 1;
     for (const auto& rule : ruleSequence)
     {
         plan = rule.apply(std::move(plan));
+        writePlan(plan, "AFTER_RULE_" + std::to_string(ruleNum++));
     }
     return plan;
 }
