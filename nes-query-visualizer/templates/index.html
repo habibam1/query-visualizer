@@ -5,7 +5,7 @@
     <title>Query Plan Visualizer</title>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.8.5/d3.min.js"></script>
     <style>
-        body { font-family: 'Georgia', 'Times New Roman', Times, serif; background: #ffffff; color: #1e1e1e; padding: 20px; margin: 0; }
+        body { font-family: monospace; background: #ffffff; color: #1e1e1e; padding: 20px; margin: 0; }
         h1 { color: #1e1e1e; }
         .phase { margin-bottom: 60px; }
         .phase-header { display: flex; align-items: center; gap: 20px; border-bottom: 1px solid #ccc; padding-bottom: 5px; margin-bottom: 10px; }
@@ -19,337 +19,346 @@
         .dot-blue { color: #000000; }
         .runtime-chart-section { margin-bottom: 40px; }
         .runtime-chart-section h2 { color: #1e1e1e; margin: 0 0 10px 0; font-size: 1.1em; }
-        .bar { fill: #000000; }
-        .bar:hover, .bar:focus { fill: #444444; outline: none; }
         .grid line { stroke: #e3e3e3; stroke-width: 1px; shape-rendering: crispEdges; }
         .grid path { display: none; }
         .runtime-axis text { fill: #555555; font-size: 11px; }
         .runtime-axis path, .runtime-axis line { stroke: #ccc; }
-        .bar-tooltip {
-            position: absolute;
-            background: #ffffff;
-            border: 1px solid #ccc;
-            border-radius: 4px;
-            padding: 6px 10px;
-            font-size: 12px;
-            pointer-events: none;
-            box-shadow: 0 2px 6px rgba(0,0,0,0.15);
-            color: #1e1e1e;
-            opacity: 0;
-            transition: opacity 0.1s;
+        .popup-overlay {
+            display: none;
+            position: fixed;
+            top: 0; left: 0;
+            width: 100%; height: 100%;
+            background: rgba(0,0,0,0.4);
+            z-index: 999;
         }
-        .bar-tooltip .tt-value { font-weight: bold; }
-        .bar-tooltip .tt-label { color: #666; margin-top: 2px; }
+        .popup-box {
+            display: none;
+            position: fixed;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background: white;
+            border: 1px solid #aaa;
+            padding: 16px;
+            max-width: 580px;
+            width: 90%;
+            max-height: 70vh;
+            overflow-y: auto;
+            z-index: 1000;
+            font-size: 12px;
+            font-family: monospace;
+        }
+        .popup-box pre { white-space: pre-wrap; word-break: break-all; margin: 0; }
+        .popup-close { float: right; cursor: pointer; background: #333; color: white; border: none; padding: 3px 8px; }
     </style>
 </head>
 <body>
-    <h1> NebulaStream Query Plan Visualizer</h1>
 
-    <div class="runtime-chart-section">
-        <h2>Runtime per Phase (µs)</h2>
-        <div id="runtime-chart" style="position: relative;"></div>
-    </div>
-    <div id="bar-tooltip" class="bar-tooltip"></div>
+<div class="popup-overlay" id="overlay" onclick="closePopup()"></div>
+<div class="popup-box" id="popup">
+    <button class="popup-close" onclick="closePopup()">X</button>
+    <div id="popup-content"></div>
+</div>
 
-    <div class="legend">
-        <span class="dot-blue">● Operator stays in next phase</span>
-        <span class="dot-red">● Operator removed in next phase</span>
-    </div>
-    <br>
-    <div id="plans">Loading...</div>
+<h1>NebulaStream Query Plan Visualizer</h1>
 
-    <script>
-        function parseOperators(structured) {
-            const operators = {};
-            for (const opStr of structured.reflectedOperators) {
-                const op = JSON.parse(opStr);
-                operators[op.operatorId] = op;
-            }
-            const rootId = parseInt(structured.rootOperatorIds[0]);
+<div style="margin-bottom: 20px;">
+    <button id="run-btn" onclick="runSystest()" style="background:#1A6BB5; color:white; border:none; padding:10px 24px; font-size:14px; border-radius:6px; cursor:pointer;">Run Query</button>
+    <span id="run-status" style="margin-left:15px; font-size:13px; color:#555;"></span>
+</div>
 
-            function buildTree(id) {
-                const op = operators[id];
-                if (!op) return null;
-                return {
-                    name: op.type,
-                    id: op.operatorId,
-                    children: op.childrenIds.map(buildTree).filter(Boolean)
-                };
-            }
-            return buildTree(rootId);
+<div class="runtime-chart-section">
+    <h2>Runtime per Phase (µs)</h2>
+    <div id="runtime-chart" style="position: relative;"></div>
+</div>
+
+<div class="legend">
+    <span class="dot-blue">● Operator stays in next phase</span>
+    <span class="dot-red">● Operator removed in next phase</span>
+</div>
+<br>
+<div id="plans">Loading...</div>
+
+<script>
+    function closePopup() {
+        document.getElementById('popup').style.display = 'none';
+        document.getElementById('overlay').style.display = 'none';
+    }
+
+    function showPopup(op) {
+        const content = document.getElementById('popup-content');
+        let text = 'Type: ' + op.type + '\n';
+        text += 'ID: ' + op.operatorId + '\n';
+        text += 'Children: [' + op.childrenIds.join(', ') + ']\n\n';
+        if (op.config) {
+            text += 'Config:\n' + JSON.stringify(op.config, null, 2) + '\n\n';
         }
-
-        function getNodeTypes(structured) {
-            return new Set(structured.reflectedOperators.map(opStr => JSON.parse(opStr).type));
+        if (op.traitSet) {
+            text += 'Traits:\n' + JSON.stringify(op.traitSet, null, 2) + '\n\n';
         }
-
-        function drawTree(containerId, treeData, removedTypes = new Set()) {
-            const margin = { top: 20, right: 200, bottom: 20, left: 120 };
-            const width = 900;
-            const height = 400;
-
-            const svg = d3.select(`#${containerId}`)
-                .append('svg')
-                .attr('width', width)
-                .attr('height', height);
-
-            const g = svg.append('g')
-                .attr('transform', `translate(${margin.left},${margin.top})`);
-
-            const root = d3.hierarchy(treeData);
-            const treeLayout = d3.tree()
-                .size([height - margin.top - margin.bottom, width - margin.left - margin.right]);
-
-            treeLayout(root);
-
-            g.selectAll('.link')
-                .data(root.links())
-                .enter()
-                .append('path')
-                .attr('class', 'link')
-                .attr('d', d3.linkHorizontal()
-                    .x(d => d.y)
-                    .y(d => d.x));
-
-            const node = g.selectAll('.node')
-                .data(root.descendants())
-                .enter()
-                .append('g')
-                .attr('class', 'node')
-                .attr('transform', d => `translate(${d.y},${d.x})`);
-
-            node.append('circle')
-                .attr('r', 5)
-                .style('fill', d => removedTypes.has(d.data.name) ? '#e06c75' : '#000000')
-                .style('stroke', d => removedTypes.has(d.data.name) ? '#e06c75' : '#000000')
-                .style('stroke-width', '2px');
-                
-            node.append('text')
-                .attr('dx', 0)
-                .attr('dy', -10)
-                .attr('text-anchor', 'middle')
-                .style('fill', d => removedTypes.has(d.data.name) ? '#e06c75' : '#1e1e1e')
-                .style('font-size', '11px')
-                .text(d => d.data.name);
+        if (op.outputSchema) {
+            text += 'Output Schema:\n' + JSON.stringify(op.outputSchema, null, 2);
         }
+        content.innerHTML = '<strong>' + op.type + ' (ID: ' + op.operatorId + ')</strong><br><br><pre>' + text + '</pre>';
+        document.getElementById('popup').style.display = 'block';
+        document.getElementById('overlay').style.display = 'block';
+    }
 
-        function drawBarChart(containerId, data) {
-            const margin = { top: 20, right: 20, bottom: 120, left: 70 };
-            const plotWidth = Math.max(600, data.length * 90);
-            const width = plotWidth - margin.left - margin.right;
-            const height = 380 - margin.top - margin.bottom;
+    function runSystest() {
+        const btn = document.getElementById('run-btn');
+        const status = document.getElementById('run-status');
+        btn.disabled = true;
+        btn.textContent = 'Running...';
+        status.textContent = 'Executing query in NebulaStream...';
+        status.style.color = '#1A6BB5';
 
-            const svg = d3.select(`#${containerId}`)
-                .append('svg')
-                .attr('width', plotWidth)
-                .attr('height', 380);
-
-            const g = svg.append('g')
-                .attr('transform', `translate(${margin.left},${margin.top})`);
-
-            const x = d3.scaleBand()
-                .domain(data.map(d => d.phase))
-                .range([0, width])
-                .padding(0.3);
-
-            const y = d3.scaleLinear()
-                .domain([0, (d3.max(data, d => d.value) || 1) * 1.1])
-                .nice()
-                .range([height, 0]);
-
-            g.append('g')
-                .attr('class', 'grid')
-                .call(d3.axisLeft(y).tickSize(-width).tickFormat('').ticks(5));
-
-            g.append('g')
-                .attr('class', 'runtime-axis')
-                .call(d3.axisLeft(y).ticks(5).tickFormat(d3.format(',')));
-
-            g.append('g')
-                .attr('class', 'runtime-axis')
-                .attr('transform', `translate(0,${height})`)
-                .call(d3.axisBottom(x))
-                .selectAll('text')
-                .attr('transform', 'rotate(-35)')
-                .attr('text-anchor', 'end')
-                .attr('dx', '-0.5em')
-                .attr('dy', '0.4em');
-
-            const tooltip = d3.select('#bar-tooltip');
-            const barWidth = Math.min(x.bandwidth(), 24);
-
-            g.selectAll('.bar')
-                .data(data)
-                .enter()
-                .append('path')
-                .attr('class', 'bar')
-                .attr('tabindex', 0)
-                .attr('d', d => roundedTopBarPath(
-                    x(d.phase) + (x.bandwidth() - barWidth) / 2,
-                    y(d.value),
-                    barWidth,
-                    height - y(d.value),
-                    4
-                ))
-                .on('mousemove focus', function (event, d) {
-                    const [px, py] = d3.pointer(event, document.body);
-                    tooltip.style('opacity', 1)
-                        .style('left', `${px + 12}px`)
-                        .style('top', `${py - 28}px`);
-                    tooltip.selectAll('*').remove();
-                    tooltip.append('div').attr('class', 'tt-value').text(`${d.value.toLocaleString()} µs`);
-                    tooltip.append('div').attr('class', 'tt-label').text(d.phase);
-                })
-                .on('mouseout blur', function () {
-                    tooltip.style('opacity', 0);
-                });
-        }
-        function drawGroupedBarChart(containerId, data) {
-    const margin = { top: 20, right: 120, bottom: 120, left: 70 };
-    const plotWidth = Math.max(600, data.length * 180);
-    const width = plotWidth - margin.left - margin.right;
-    const height = 320 - margin.top - margin.bottom;
-
-    const svg = d3.select(`#${containerId}`)
-        .append('svg')
-        .attr('width', plotWidth)
-        .attr('height', 380);
-
-    const g = svg.append('g')
-        .attr('transform', `translate(${margin.left},${margin.top})`);
-
-    const subgroups = ['min', 'avg', 'max'];
-    const colors = { min: '#4ec9b0', avg: '#569cd6', max: '#e06c75' };
-
-    const x0 = d3.scaleBand()
-        .domain(data.map(d => d.phase))
-        .range([0, width])
-        .padding(0.3);
-
-    const x1 = d3.scaleBand()
-        .domain(subgroups)
-        .range([0, x0.bandwidth()])
-        .padding(0.05);
-
-    const y = d3.scaleLinear()
-        .domain([0, d3.max(data, d => d.max) * 1.1])
-        .nice()
-        .range([height, 0]);
-
-    g.append('g')
-        .attr('class', 'grid')
-        .call(d3.axisLeft(y).tickSize(-width).tickFormat('').ticks(5));
-
-    g.append('g')
-        .attr('class', 'runtime-axis')
-        .call(d3.axisLeft(y).ticks(5).tickFormat(d3.format(',')));
-
-    g.append('g')
-        .attr('class', 'runtime-axis')
-        .attr('transform', `translate(0,${height})`)
-        .call(d3.axisBottom(x0))
-        .selectAll('text')
-        .attr('text-anchor', 'middle')
-        .attr('dy', '0.9em');
-
-    const phaseGroups = g.selectAll('.phase-group')
-        .data(data)
-        .enter()
-        .append('g')
-        .attr('transform', d => `translate(${x0(d.phase)},0)`);
-
-    phaseGroups.selectAll('rect')
-        .data(d => subgroups.map(key => ({ key, value: d[key] })))
-        .enter()
-        .append('rect')
-        .attr('x', d => x1(d.key))
-        .attr('y', d => y(d.value))
-        .attr('width', x1.bandwidth())
-        .attr('height', d => height - y(d.value))
-        .attr('fill', d => colors[d.key]);
-
-    // Legend
-    const legend = svg.append('g')
-        .attr('transform', `translate(${plotWidth - 110}, 20)`);
-
-    subgroups.forEach((key, i) => {
-        legend.append('rect')
-            .attr('x', 0).attr('y', i * 20)
-            .attr('width', 12).attr('height', 12)
-            .attr('fill', colors[key]);
-        legend.append('text')
-            .attr('x', 18).attr('y', i * 20 + 10)
-            .style('font-size', '12px')
-            .style('fill', '#1e1e1e')
-            .text(key);
-    });
-}
-        // Fetch runtimes first
-        let runtimes = {};
-        fetch('/api/runtimes')
+        fetch('/api/run-systest', { method: 'POST' })
             .then(res => res.json())
             .then(data => {
-                runtimes = data;
-            });
-
-        fetch('/api/plans')
-            .then(res => res.json())
-            .then(phases => {
-                const container = document.getElementById('plans');
-                container.innerHTML = '';
-                let i = 0;
-                for (let p = 0; p < phases.length; p++) {
-                    const { phase, structured } = phases[p];
-                    const treeId = `tree-${i++}`;
-                    const runtimeKey = phase + '_us';
-                    const runtimeValue = runtimes[runtimeKey];
-                    const runtimeHtml = runtimeValue !== undefined
-                        ? `<span class="runtime-badge">⏱ ${runtimeValue} µs</span>`
-                        : '';
-
-                    const div = document.createElement('div');
-                    div.className = 'phase';
-                    div.innerHTML = `
-                        <div class="phase-header">
-                            <h2>${phase}</h2>
-                            ${runtimeHtml}
-                        </div>
-                        <div class="split-box">
-                            <div class="tree-box" id="${treeId}"></div>
-                        </div>`;
-                    container.appendChild(div);
-
-                    const treeData = parseOperators(structured);
-                    const currentTypes = getNodeTypes(structured);
-                    const nextPhase = phases[p + 1];
-                    let removedTypes = new Set();
-                    if (nextPhase) {
-                        const nextTypes = getNodeTypes(nextPhase.structured);
-                        removedTypes = new Set([...currentTypes].filter(t => !nextTypes.has(t)));
-                    }
-                    drawTree(treeId, treeData, removedTypes);
+                if (data.status === 'success') {
+                    status.textContent = 'Done! Refreshing...';
+                    status.style.color = 'green';
+                    setTimeout(() => location.reload(), 3000);
+                } else {
+                    status.textContent = 'Error: ' + data.output;
+                    status.style.color = 'red';
+                    btn.disabled = false;
+                    btn.textContent = 'Run Query';
                 }
-
-                // Now update runtimes
-                fetch('/api/runtimes/history')
-                    .then(res => res.json())
-                    .then(stats => {
-                        const PHASE_ORDER = [
-                            { key: 'AFTER_SEMANTIC_ANALYZER_us', label: 'Semantic' },
-                            { key: 'AFTER_RULE_BASED_OPTIMIZER_us', label: 'Rule Based' },
-                            { key: 'AFTER_OPERATOR_PLACEMENT_us', label: 'Operator Placement' }
-                        ];
-                        const chartData = PHASE_ORDER
-                            .filter(({ key }) => stats[key])
-                            .map(({ key, label }) => ({
-                                phase: label,
-                                min: stats[key].min,
-                                max: stats[key].max,
-                                avg: stats[key].avg
-                            }));
-                        drawGroupedBarChart('runtime-chart', chartData);
-                    });
             });
-    </script>
+    }
+
+    function parseOperators(structured) {
+        const operators = {};
+        for (const opStr of structured.reflectedOperators) {
+            const op = JSON.parse(opStr);
+            operators[op.operatorId] = op;
+        }
+        const rootId = parseInt(structured.rootOperatorIds[0]);
+
+        function buildTree(id) {
+            const op = operators[id];
+            if (!op) return null;
+            return {
+                name: op.type,
+                id: op.operatorId,
+                children: op.childrenIds.map(buildTree).filter(Boolean)
+            };
+        }
+        return { tree: buildTree(rootId), operators: operators };
+    }
+
+    function getNodeTypes(structured) {
+        return new Set(structured.reflectedOperators.map(opStr => JSON.parse(opStr).type));
+    }
+
+    function drawTree(containerId, treeData, removedTypes = new Set(), allOperators = {}) {
+        const margin = { top: 20, right: 200, bottom: 20, left: 120 };
+        const width = 900;
+        const height = 400;
+
+        const svg = d3.select('#' + containerId)
+            .append('svg')
+            .attr('width', width)
+            .attr('height', height);
+
+        const g = svg.append('g')
+            .attr('transform', 'translate(' + margin.left + ',' + margin.top + ')');
+
+        const root = d3.hierarchy(treeData);
+        const treeLayout = d3.tree()
+            .size([height - margin.top - margin.bottom, width - margin.left - margin.right]);
+
+        treeLayout(root);
+
+        g.selectAll('.link')
+            .data(root.links())
+            .enter()
+            .append('path')
+            .attr('class', 'link')
+            .attr('d', d3.linkHorizontal()
+                .x(d => d.y)
+                .y(d => d.x));
+
+        const node = g.selectAll('.node')
+            .data(root.descendants())
+            .enter()
+            .append('g')
+            .attr('class', 'node')
+            .attr('transform', d => 'translate(' + d.y + ',' + d.x + ')')
+            .style('cursor', 'pointer')
+            .on('click', function(event, d) {
+                const op = allOperators[d.data.id];
+                if (op) showPopup(op);
+            });
+
+        node.append('circle')
+            .attr('r', 5)
+            .style('fill', d => removedTypes.has(d.data.name) ? '#e06c75' : '#000000')
+            .style('stroke', d => removedTypes.has(d.data.name) ? '#e06c75' : '#000000')
+            .style('stroke-width', '2px');
+
+        node.append('text')
+            .attr('dx', 0)
+            .attr('dy', -10)
+            .attr('text-anchor', 'middle')
+            .style('fill', d => removedTypes.has(d.data.name) ? '#e06c75' : '#1e1e1e')
+            .style('font-size', '11px')
+            .text(d => d.data.name);
+    }
+
+    function drawGroupedBarChart(containerId, data) {
+        const margin = { top: 20, right: 120, bottom: 80, left: 70 };
+        const plotWidth = Math.max(600, data.length * 180);
+        const width = plotWidth - margin.left - margin.right;
+        const height = 320 - margin.top - margin.bottom;
+
+        const svg = d3.select('#' + containerId)
+            .append('svg')
+            .attr('width', plotWidth)
+            .attr('height', 320);
+
+        const g = svg.append('g')
+            .attr('transform', 'translate(' + margin.left + ',' + margin.top + ')');
+
+        const subgroups = ['min', 'avg', 'max'];
+        const colors = { min: '#4ec9b0', avg: '#569cd6', max: '#e06c75' };
+
+        const x0 = d3.scaleBand()
+            .domain(data.map(d => d.phase))
+            .range([0, width])
+            .padding(0.3);
+
+        const x1 = d3.scaleBand()
+            .domain(subgroups)
+            .range([0, x0.bandwidth()])
+            .padding(0.05);
+
+        const y = d3.scaleLinear()
+            .domain([0, d3.max(data, d => d.max) * 1.1])
+            .nice()
+            .range([height, 0]);
+
+        g.append('g')
+            .attr('class', 'grid')
+            .call(d3.axisLeft(y).tickSize(-width).tickFormat('').ticks(5));
+
+        g.append('g')
+            .attr('class', 'runtime-axis')
+            .call(d3.axisLeft(y).ticks(5).tickFormat(d3.format(',')));
+
+        g.append('g')
+            .attr('class', 'runtime-axis')
+            .attr('transform', 'translate(0,' + height + ')')
+            .call(d3.axisBottom(x0))
+            .selectAll('text')
+            .attr('text-anchor', 'middle')
+            .attr('dy', '0.9em');
+
+        const phaseGroups = g.selectAll('.phase-group')
+            .data(data)
+            .enter()
+            .append('g')
+            .attr('transform', d => 'translate(' + x0(d.phase) + ',0)');
+
+        phaseGroups.selectAll('rect')
+            .data(d => subgroups.map(key => ({ key, value: d[key] })))
+            .enter()
+            .append('rect')
+            .attr('x', d => x1(d.key))
+            .attr('y', d => y(d.value))
+            .attr('width', x1.bandwidth())
+            .attr('height', d => height - y(d.value))
+            .attr('fill', d => colors[d.key]);
+
+        const legend = svg.append('g')
+            .attr('transform', 'translate(' + (plotWidth - 110) + ', 20)');
+
+        subgroups.forEach((key, i) => {
+            legend.append('rect')
+                .attr('x', 0).attr('y', i * 20)
+                .attr('width', 12).attr('height', 12)
+                .attr('fill', colors[key]);
+            legend.append('text')
+                .attr('x', 18).attr('y', i * 20 + 10)
+                .style('font-size', '12px')
+                .style('fill', '#1e1e1e')
+                .text(key);
+        });
+    }
+
+    let runtimes = {};
+    fetch('/api/runtimes')
+        .then(res => res.json())
+        .then(data => {
+            runtimes = data;
+        });
+
+    fetch('/api/plans')
+        .then(res => res.json())
+        .then(phases => {
+            const container = document.getElementById('plans');
+            container.innerHTML = '';
+            let i = 0;
+            for (let p = 0; p < phases.length; p++) {
+                const { phase, structured } = phases[p];
+                const treeId = 'tree-' + (i++);
+                const runtimeKey = phase + '_us';
+                const runtimeValue = runtimes[runtimeKey];
+                const runtimeHtml = runtimeValue !== undefined
+                    ? '<span class="runtime-badge">⏱ ' + runtimeValue + ' µs</span>'
+                    : '';
+
+                const div = document.createElement('div');
+                div.className = 'phase';
+                div.innerHTML = `
+                    <div class="phase-header">
+                        <h2>${phase}</h2>
+                        <span id="runtime-${phase}" class="runtime-badge">loading...</span>
+                    </div>
+                    <div class="tree-box" id="${treeId}"></div>`;
+                container.appendChild(div);
+
+                const { tree: treeData, operators: allOperators } = parseOperators(structured);
+                const currentTypes = getNodeTypes(structured);
+                const nextPhase = phases[p + 1];
+                let removedTypes = new Set();
+                if (nextPhase) {
+                    const nextTypes = getNodeTypes(nextPhase.structured);
+                    removedTypes = new Set([...currentTypes].filter(t => !nextTypes.has(t)));
+                }
+                drawTree(treeId, treeData, removedTypes, allOperators);
+            }
+
+            fetch('/api/runtimes/history')
+                .then(res => res.json())
+                .then(stats => {
+                    const PHASE_ORDER = [
+                        { key: 'AFTER_SEMANTIC_ANALYZER_us', label: 'Semantic' },
+                        { key: 'AFTER_RULE_BASED_OPTIMIZER_us', label: 'Rule Based' },
+                        { key: 'AFTER_OPERATOR_PLACEMENT_us', label: 'Operator Placement' }
+                    ];
+                    const chartData = PHASE_ORDER
+                        .filter(({ key }) => stats[key])
+                        .map(({ key, label }) => ({
+                            phase: label,
+                            min: stats[key].min,
+                            max: stats[key].max,
+                            avg: stats[key].avg
+                        }));
+                    drawGroupedBarChart('runtime-chart', chartData);
+
+                    for (const phase of phases.map(p => p.phase)) {
+                        const key = phase + '_us';
+                        const el = document.getElementById('runtime-' + phase);
+                        if (el && stats[key]) {
+                            el.textContent = 'avg: ' + stats[key].avg + ' µs';
+                        } else if (el) {
+                            el.textContent = '';
+                        }
+                    }
+                });
+        });
+</script>
 </body>
 </html>

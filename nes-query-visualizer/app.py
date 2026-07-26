@@ -1,6 +1,7 @@
 from flask import Flask, render_template, jsonify
 import json
 import os
+import subprocess
 
 app = Flask(__name__)
 
@@ -80,6 +81,23 @@ def get_runtime_history():
             }
     
     return jsonify(stats)
+@app.route('/api/run-systest', methods=['POST'])
+def run_systest():
+    try:
+        result = subprocess.run(
+            ['cmake-build-debug/nes-systests/systest/systest', 
+             '-t', 'nes-systests/operator/join/JoinMultipleStreams.test:1'],
+            cwd='/home/habibamaher/projects/nebulastream',
+            capture_output=True,
+            text=True,
+            timeout=60
+        )
+        if result.returncode == 0:
+            return jsonify({'status': 'success', 'output': result.stdout})
+        else:
+            return jsonify({'status': 'error', 'output': result.stderr})
+    except Exception as e:
+        return jsonify({'status': 'error', 'output': str(e)})
 
 if __name__ == '__main__':
     app.run(debug=True)
